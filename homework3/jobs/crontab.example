@@ -1,0 +1,2 @@
+# Запускайте из crontab -e, подставив свои абсолютные пути.
+*/5 * * * * /bin/mkdir -p /Users/a.tevs/Desktop/backend_avito/homework3/logs && cd /Users/a.tevs/Desktop/backend_avito/homework3 && /Users/a.tevs/Desktop/backend_avito/.venv/bin/python -m jobs.moderation_monitor >> /Users/a.tevs/Desktop/backend_avito/homework3/logs/cron.log 2>&1
