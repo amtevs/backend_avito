@@ -14,13 +14,13 @@ cd homework3
 Установите нужные пакеты. `psycopg2-binary` и `sqlparse` устанавливаются отдельно, чтобы `yandex-pgmigrate` не пытался собирать `psycopg2` из исходников:
 
 ```sh
-python -m pip install 'fastapi[standard]' asyncpg aiokafka psycopg2-binary sqlparse
+python -m pip install 'fastapi[standard]' asyncpg aiokafka psycopg2-binary sqlparse redis==8.2.0
 python -m pip install yandex-pgmigrate --no-deps
 ```
 
 ## База данных и Kafka
 
-Поднимите PostgreSQL и Redpanda, создайте топики и примените миграции:
+Поднимите PostgreSQL, Redis и Redpanda, создайте топики и примените миграции:
 
 ```sh
 docker compose up -d --wait
@@ -28,7 +28,7 @@ sh docker/redpanda/create_topics.sh
 pgmigrate -d db -t latest migrate
 ```
 
-Redpanda Console доступна по адресу http://localhost:8080. По умолчанию приложение подключается к PostgreSQL на `localhost:5435` и Kafka на `localhost:9092`; значения можно переопределить переменными `DATABASE_URL` и `KAFKA_BOOTSTRAP`.
+Redpanda Console доступна по адресу http://localhost:8080. По умолчанию приложение подключается к PostgreSQL на `localhost:5435`, Kafka на `localhost:9092` и Redis на `localhost:6379`.
 
 ## Запуск процессов
 

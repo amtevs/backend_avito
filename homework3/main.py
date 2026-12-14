@@ -5,6 +5,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from routers.users import router as user_router
+from clients.redis import redis_lifespan
 import settings
 
 DATABASE_URL = settings.DATABASE_URL
@@ -14,7 +15,8 @@ DATABASE_URL = settings.DATABASE_URL
 async def lifespan(app: FastAPI):
     app.state.db_pool = await asyncpg.create_pool(DATABASE_URL)
     try:
-        yield
+        async with redis_lifespan():
+            yield
     finally:
         await app.state.db_pool.close()
 

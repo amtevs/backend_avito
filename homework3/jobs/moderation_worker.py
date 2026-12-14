@@ -13,7 +13,7 @@ from clients.kafka import get_kafka_consumer, get_kafka_producer
 from clients.postgres import get_pg_connection
 from errors import PermanentModerationError, TemporaryModerationError
 from repositories.items import ItemRepository
-from services.moderation import predict_violation
+from services.moderation import predict_violation, wait_for_model
 
 MAX_ATTEMPTS = 3
 BACKOFF_BASE_S = 0.5
@@ -68,7 +68,7 @@ async def handle_event(
                 raise PermanentModerationError(
                     f"Объявление {event['item_id']} не найдено"
                 )
-
+            await wait_for_model()
             is_violation = predict_violation(
                 is_verified_seller=item["is_verified_seller"],
                 images_qty=item["images_qty"],
@@ -137,7 +137,7 @@ async def send_to_dlq(
         original = json.loads(raw_message)
     except json.JSONDecodeError:
         original = raw_message
-
+        
     payload = {
         "error_type": type(error).__name__,
         "error": str(error),
