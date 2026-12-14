@@ -128,6 +128,7 @@ def load_task_event(item_id: int, task_id: int) -> dict:
         (False, 1, False),
     ],
 )
+@pytest.mark.integration
 def test_simple_predict_result(
     client,
     create_ad,
@@ -144,6 +145,7 @@ def test_simple_predict_result(
     assert response.json() is expected
 
 
+@pytest.mark.integration
 def test_create_user_and_item(client, create_ad) -> None:
     user_id, item_id = create_ad(is_verified=False, images_qty=2)
 
@@ -169,11 +171,13 @@ def test_create_user_and_item(client, create_ad) -> None:
         {"item_id": "не число"},
     ],
 )
+@pytest.mark.integration
 def test_simple_predict_validates_item_id(client, params) -> None:
     response = client.get("/simple_predict", params=params)
     assert response.status_code == 422
 
 
+@pytest.mark.integration
 def test_simple_predict_returns_404_for_missing_item(client) -> None:
     response = client.get(
         "/simple_predict",
@@ -182,6 +186,7 @@ def test_simple_predict_returns_404_for_missing_item(client) -> None:
     assert response.status_code == 404
 
 
+@pytest.mark.integration
 def test_async_predict_creates_task_and_outbox_event(client, create_ad) -> None:
     _, item_id = create_ad(is_verified=False, images_qty=1)
     response = client.post("/async_predict", json={"item_id": item_id})
@@ -214,6 +219,7 @@ def test_async_predict_creates_task_and_outbox_event(client, create_ad) -> None:
     assert "created_at" in payload
 
 
+@pytest.mark.integration
 def test_async_predict_returns_404_for_missing_item(client) -> None:
     response = client.post("/async_predict", json={"item_id": 2_000_000_000})
     assert response.status_code == 404
@@ -223,6 +229,7 @@ def test_async_predict_returns_404_for_missing_item(client) -> None:
     "body",
     [None, {"item_id": "not-an-int"}, {"item_id": 0}],
 )
+@pytest.mark.integration
 def test_async_predict_validation_returns_400(client, body) -> None:
     response = (
         client.post("/async_predict", json=body)
@@ -240,6 +247,7 @@ def test_async_predict_validation_returns_400(client, body) -> None:
         ("failed", None, "ошибка"),
     ],
 )
+@pytest.mark.integration
 def test_moderation_result_returns_each_status(
     client,
     create_ad,
@@ -269,11 +277,13 @@ def test_moderation_result_returns_each_status(
     }
 
 
+@pytest.mark.integration
 def test_moderation_result_returns_404_for_missing_task(client) -> None:
     response = client.get("/moderation_result/2000000000")
     assert response.status_code == 404
 
 
+@pytest.mark.integration
 def test_async_predict_rolls_back_task_if_outbox_insert_fails(client, create_ad, monkeypatch) -> None:
     _, item_id = create_ad(is_verified=False, images_qty=1)
 
@@ -342,6 +352,7 @@ def test_outbox_relay_publishes_pending_and_skips_published(monkeypatch) -> None
     assert connection.marked == [pending_event_id]
 
 
+@pytest.mark.integration
 def test_worker_duplicate_event_predicts_once(client, create_ad, monkeypatch) -> None:
     _, item_id = create_ad(is_verified=False, images_qty=0)
     task_id = client.post("/async_predict", json={"item_id": item_id}).json()["task_id"]
@@ -363,6 +374,7 @@ def test_worker_duplicate_event_predicts_once(client, create_ad, monkeypatch) ->
     assert predict.call_count == 1
 
 
+@pytest.mark.integration
 def test_worker_retries_temporary_error_then_completes(client, create_ad, monkeypatch) -> None:
     _, item_id = create_ad(is_verified=False, images_qty=1)
     task_id = client.post("/async_predict", json={"item_id": item_id}).json()["task_id"]
@@ -398,6 +410,7 @@ def test_worker_retries_temporary_error_then_completes(client, create_ad, monkey
     assert task["is_violation"] is False
 
 
+@pytest.mark.integration
 def test_worker_permanent_error_goes_to_dlq_without_retry(client, create_ad, monkeypatch) -> None:
     _, item_id = create_ad(is_verified=False, images_qty=1)
     task_id = client.post("/async_predict", json={"item_id": item_id}).json()["task_id"]
@@ -439,6 +452,7 @@ def test_worker_permanent_error_goes_to_dlq_without_retry(client, create_ad, mon
     assert task["status"] == "failed"
 
 
+@pytest.mark.integration
 def test_worker_exhausted_retries_go_to_dlq(client, create_ad, monkeypatch) -> None:
     _, item_id = create_ad(is_verified=False, images_qty=1)
     task_id = client.post("/async_predict", json={"item_id": item_id}).json()["task_id"]
@@ -529,6 +543,7 @@ def test_backoff_delay_grows_until_cap(monkeypatch) -> None:
     assert delays[-1] == moderation_worker.BACKOFF_MAX_S
 
 
+@pytest.mark.integration
 def test_simple_predict_writes_audit_record(client, create_ad, monkeypatch, tmp_path) -> None:
     _, item_id = create_ad(is_verified=False, images_qty=0)
     audit_file = tmp_path / "predictions.jsonl"
@@ -539,4 +554,38 @@ def test_simple_predict_writes_audit_record(client, create_ad, monkeypatch, tmp_
     assert record["item_id"] == item_id
     assert record["result"] is True
     assert record["endpoint"] == "/simple_predict"
+
+
+@pytest.mark.integration
+def test_close_item_deletes_results_and_invalidates_cache(client, create_ad) -> None:
+    _, item_id = create_ad(is_verified=False, images_qty=0)
+    task_id = db_fetchval(
+        """
+        INSERT INTO moderation_results (item_id, status, is_violation)
+        VALUES ($1, 'completed', TRUE)
+        RETURNING id
+        """,
+        item_id,
+    )
+
+    assert client.get("/simple_predict", params={"item_id": item_id}).json() is True
+    assert client.get(f"/moderation_result/{task_id}").status_code == 200
+
+    response = client.post("/close", params={"item_id": item_id})
+
+    assert response.status_code == 200
+    assert response.json() == {"item_id": item_id, "is_closed": True}
+    assert db_fetchrow(
+        "SELECT id FROM moderation_results WHERE id = $1",
+        task_id,
+    ) is None
+    assert client.get("/simple_predict", params={"item_id": item_id}).status_code == 404
+    assert client.get(f"/moderation_result/{task_id}").status_code == 404
+    assert client.post("/async_predict", json={"item_id": item_id}).status_code == 404
+
+
+@pytest.mark.integration
+def test_close_returns_404_for_missing_item(client) -> None:
+    response = client.post("/close", params={"item_id": 2_000_000_000})
+    assert response.status_code == 404
     assert "timestamp" in record

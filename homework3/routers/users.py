@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 from repositories.items import ItemRepository
 from repositories.moderation import ModerationRepository
 from services.audit import write_prediction_audit
-from services.moderation import predict_violation
+from services.moderation import assess_prediction
 
 router = APIRouter()
 
@@ -39,7 +39,7 @@ async def predict(
     data: PredictRequest,
     background_tasks: BackgroundTasks,
 ) -> bool:
-    result = predict_violation(
+    result = await assess_prediction(
         is_verified_seller=data.is_verified_seller,
         images_qty=data.images_qty,
     )
@@ -59,13 +59,9 @@ async def simple_predict(
     item_id: int = Query(..., ge=1),
 ) -> bool:
     async with request.app.state.db_pool.acquire() as connection:
-        item = await ItemRepository(connection).get_for_prediction(item_id)
-    if item is None:
+        result = await ItemRepository(connection).get_prediction(item_id)
+    if result is None:
         raise HTTPException(status_code=404, detail="Объявление не найдено")
-    result = predict_violation(
-        is_verified_seller=item["is_verified_seller"],
-        images_qty=item["images_qty"],
-    )
     background_tasks.add_task(
         write_prediction_audit,
         item_id,
@@ -101,3 +97,12 @@ async def moderation_result(
         is_violation=task["is_violation"],
         error_message=task["error_message"],
     )
+
+
+@router.post("/close")
+async def close_item(request: Request, item_id: int = Query(..., ge=1)) -> dict[str, int | bool]:
+    async with request.app.state.db_pool.acquire() as connection:
+        closed = await ItemRepository(connection).close(item_id)
+    if not closed:
+        raise HTTPException(status_code=404, detail="Объявление не найдено")
+    return {"item_id": item_id, "is_closed": True}
