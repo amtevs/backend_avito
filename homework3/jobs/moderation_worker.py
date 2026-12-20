@@ -13,6 +13,7 @@ import settings
 from clients.kafka import get_kafka_consumer, get_kafka_producer
 from clients.postgres import get_pg_connection
 from errors import ModelError, PermanentModerationError, TemporaryModerationError
+from observability.tracing import configure_logging, new_trace_id, trace_id
 from observability.metrics import (
     MODERATION_DLQ_TOTAL,
     MODERATION_MESSAGES_TOTAL,
@@ -225,7 +226,7 @@ async def mark_failed(
         MODERATION_TASK_E2E_SECONDS.observe(float(result))
 
 
-async def process_message(
+async def _process_message(
     connection: asyncpg.Connection,
     dlq_producer: AIOKafkaProducer,
     msg: ConsumerRecord,
@@ -249,6 +250,21 @@ async def process_message(
         await send_to_dlq(dlq_producer, msg, error, attempts)
         await mark_failed(connection, msg.value, error)
         MODERATION_MESSAGES_TOTAL.labels("failed").inc()
+
+
+async def process_message(
+    connection: asyncpg.Connection,
+    dlq_producer: AIOKafkaProducer,
+    msg: ConsumerRecord,
+) -> None:
+    headers = dict(getattr(msg, "headers", None) or [])
+    raw_trace_id = headers.get("trace_id")
+    request_id = raw_trace_id.decode("utf-8", errors="replace") if raw_trace_id else new_trace_id()
+    token = trace_id.set(request_id)
+    try:
+        await _process_message(connection, dlq_producer, msg)
+    finally:
+        trace_id.reset(token)
 
 
 async def consume_messages(
@@ -297,10 +313,7 @@ async def main() -> None:
 
 if __name__ == "__main__":
     start_http_server(8001)
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(name)s] %(message)s",
-    )
+    configure_logging()
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

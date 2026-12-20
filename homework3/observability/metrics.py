@@ -32,3 +32,6 @@ OUTBOX_UNPUBLISHED = Gauge("outbox_unpublished", "Число неотправл�
 OUTBOX_OLDEST_UNPUBLISHED_AGE_SECONDS = Gauge(
     "outbox_oldest_unpublished_age_seconds", "Возраст старого неотправленного события"
 )
+
+MODEL_IN_FLIGHT = Gauge("model_in_flight", "Число одновременных вызовов модели")
+MODEL_REJECTED_TOTAL = Counter("model_rejected_total", "Запросы, отклонённые очередью модели")

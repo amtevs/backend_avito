@@ -6,6 +6,7 @@ from aiokafka.errors import KafkaError
 from prometheus_client import start_http_server
 from clients.kafka import get_kafka_producer
 from clients.postgres import get_pg_connection
+from observability.tracing import configure_logging, trace_id
 from observability.metrics import OUTBOX_OLDEST_UNPUBLISHED_AGE_SECONDS, OUTBOX_UNPUBLISHED
 from repositories.outbox import OutboxPostgresStorage
 
@@ -32,11 +33,18 @@ async def publish_batch(
         async with connection.transaction():
             rows = await outbox.select_unpublished_for_update(connection, limit)
             for row in rows:
-                await producer.send_and_wait(
-                    row["topic"],
-                    key=row["key"],
-                    value=row["payload"],
-                )
+                request_id = row.get("trace_id") or str(row["event_id"])
+                token = trace_id.set(request_id)
+                try:
+                    await producer.send_and_wait(
+                        row["topic"],
+                        key=row["key"],
+                        value=row["payload"],
+                        headers=[("trace_id", request_id.encode("utf-8"))],
+                    )
+                    logger.info("Событие %s отправлено", row["event_id"])
+                finally:
+                    trace_id.reset(token)
             await outbox.mark_published(
                 connection,
                 [row["event_id"] for row in rows],
@@ -73,10 +81,7 @@ async def main() -> None:
 
 if __name__ == "__main__":
     start_http_server(8002)
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(name)s] %(message)s",
-    )
+    configure_logging()
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

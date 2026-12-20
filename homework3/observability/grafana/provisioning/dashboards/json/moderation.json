@@ -344,9 +344,18 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum(rate(model_predictions_total{job=\"api\",result=~\"error|timeout\"}[1m])) or vector(0)) / sum(rate(model_predictions_total{job=\"api\"}[1m]))",
-          "legendFormat": "ошибки и таймауты",
+          "expr": "(sum(rate(model_predictions_total{job=\"api\",result=\"error\"}[1m])) or vector(0)) / sum(rate(model_predictions_total{job=\"api\"}[1m]))",
+          "legendFormat": "ошибки",
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(rate(model_predictions_total{job=\"api\",result=\"timeout\"}[1m])) or vector(0)) / sum(rate(model_predictions_total{job=\"api\"}[1m]))",
+          "legendFormat": "таймауты",
+          "refId": "B"
         }
       ]
     },

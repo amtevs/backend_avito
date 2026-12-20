@@ -1,11 +1,11 @@
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 from clients.postgres import acquire_pool_connection
-from errors import ModelError
+from errors import ModelBusyError, ModelError
 from repositories.moderation import ModerationRepository
 from repositories.predictions import PredictionRepository
 from services.audit import write_prediction_audit
-from services.moderation import assess_prediction
+from services.moderation import assess_sync_prediction
 
 router = APIRouter()
 
@@ -39,10 +39,15 @@ class ModerationResultResponse(BaseModel):
 @router.post("/predict", response_model=bool)
 async def predict(data: PredictRequest, background_tasks: BackgroundTasks) -> bool:
     try:
-        result = await assess_prediction(
+        result = await assess_sync_prediction(
             is_verified_seller=data.is_verified_seller,
             images_qty=data.images_qty,
         )
+    except ModelBusyError as error:
+        raise HTTPException(
+            status_code=503, detail="Модель занята. Повторите запрос позже.",
+            headers={"Retry-After": "1"},
+        ) from error
     except (TimeoutError, ModelError) as error:
         raise HTTPException(status_code=503, detail="Модель недоступна. Попробуйте /async_predict.") from error
     background_tasks.add_task(
@@ -62,6 +67,11 @@ async def simple_predict(
 ) -> bool:
     try:
         result = await PredictionRepository(request.app.state.db_pool).get_prediction(item_id)
+    except ModelBusyError as error:
+        raise HTTPException(
+            status_code=503, detail="Модель занята. Повторите запрос позже.",
+            headers={"Retry-After": "1"},
+        ) from error
     except (TimeoutError, ModelError) as error:
         raise HTTPException(status_code=503, detail="Модель недоступна. Попробуйте /async_predict.") from error
     if result is None:

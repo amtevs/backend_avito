@@ -2,10 +2,12 @@ import asyncio
 import random
 from time import perf_counter
 import settings
-from errors import ModelError
+from errors import ModelBusyError, ModelError
 from observability.metrics import (
     MODEL_PREDICTION_DURATION_SECONDS,
     MODEL_PREDICTIONS_TOTAL,
+    MODEL_IN_FLIGHT,
+    MODEL_REJECTED_TOTAL,
 )
 
 
@@ -38,3 +40,31 @@ async def assess_prediction(is_verified_seller: bool, images_qty: int) -> bool:
         return result
     finally:
         MODEL_PREDICTION_DURATION_SECONDS.observe(perf_counter() - started)
+
+_model_semaphore = None
+_model_loop = None
+
+
+async def assess_sync_prediction(is_verified_seller: bool, images_qty: int) -> bool:
+    global _model_semaphore, _model_loop
+    semaphore = None
+    if settings.MODEL_MAX_CONCURRENCY > 0:
+        loop = asyncio.get_running_loop()
+        if _model_semaphore is None or _model_loop is not loop:
+            _model_semaphore = asyncio.Semaphore(settings.MODEL_MAX_CONCURRENCY)
+            _model_loop = loop
+        semaphore = _model_semaphore
+        try:
+            async with asyncio.timeout(settings.MODEL_QUEUE_TIMEOUT_S):
+                await semaphore.acquire()
+        except TimeoutError as error:
+            MODEL_REJECTED_TOTAL.inc()
+            raise ModelBusyError("Все места модели заняты") from error
+
+    MODEL_IN_FLIGHT.inc()
+    try:
+        return await assess_prediction(is_verified_seller, images_qty)
+    finally:
+        MODEL_IN_FLIGHT.dec()
+        if semaphore is not None:
+            semaphore.release()
