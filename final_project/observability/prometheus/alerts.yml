@@ -1,0 +1,16 @@
+groups:
+  - name: simple_predict_slo
+    rules:
+      - alert: SimplePredictErrorBudgetBurn
+        expr: |
+          (
+            (sum(rate(http_requests_total{job="api", path="/simple_predict", status=~"5.."}[1h])) or vector(0))
+            / sum(rate(http_requests_total{job="api", path="/simple_predict"}[1h])) > 14.4 * 0.005
+          )
+          and
+          (
+            (sum(rate(http_requests_total{job="api", path="/simple_predict", status=~"5.."}[5m])) or vector(0))
+            / sum(rate(http_requests_total{job="api", path="/simple_predict"}[5m])) > 14.4 * 0.005
+          )
+        annotations:
+          summary: "Бюджет ошибок /simple_predict сгорает быстрее нормы"

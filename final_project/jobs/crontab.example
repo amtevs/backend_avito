@@ -1,0 +1,1 @@
+*/5 * * * * /bin/mkdir -p /Users/a.tevs/Desktop/backend_avito/final_project/logs && cd /Users/a.tevs/Desktop/backend_avito/final_project && /Users/a.tevs/Desktop/backend_avito/.venv/bin/python -m jobs.moderation_monitor >> /Users/a.tevs/Desktop/backend_avito/final_project/logs/cron.log 2>&1
