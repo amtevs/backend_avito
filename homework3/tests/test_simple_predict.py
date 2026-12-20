@@ -7,6 +7,7 @@ from uuid import uuid4
 import asyncpg
 import pytest
 from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
 from main import app
 import jobs.moderation_worker as moderation_worker
 import jobs.outbox_relay as outbox_relay
@@ -14,6 +15,7 @@ from repositories.items import ItemRepository
 from repositories.outbox import OutboxPostgresStorage
 from repositories.users import UserRepository
 import services.audit as audit
+import services.moderation as moderation_service
 import settings
 
 DATABASE_URL = settings.DATABASE_URL
@@ -357,9 +359,9 @@ def test_worker_duplicate_event_predicts_once(client, create_ad, monkeypatch) ->
     _, item_id = create_ad(is_verified=False, images_qty=0)
     task_id = client.post("/async_predict", json={"item_id": item_id}).json()["task_id"]
     event = load_task_event(item_id, task_id)
-    original_predict = moderation_worker.predict_violation
+    original_predict = moderation_service.predict_violation
     predict = Mock(wraps=original_predict)
-    monkeypatch.setattr(moderation_worker, "predict_violation", predict)
+    monkeypatch.setattr(moderation_service, "predict_violation", predict)
 
     async def process_twice():
         connection = await asyncpg.connect(DATABASE_URL)
@@ -376,6 +378,7 @@ def test_worker_duplicate_event_predicts_once(client, create_ad, monkeypatch) ->
 
 @pytest.mark.integration
 def test_worker_retries_temporary_error_then_completes(client, create_ad, monkeypatch) -> None:
+    before = REGISTRY.get_sample_value("moderation_retries_total") or 0
     _, item_id = create_ad(is_verified=False, images_qty=1)
     task_id = client.post("/async_predict", json={"item_id": item_id}).json()["task_id"]
     event = load_task_event(item_id, task_id)
@@ -386,7 +389,7 @@ def test_worker_retries_temporary_error_then_completes(client, create_ad, monkey
             False,
         ]
     )
-    monkeypatch.setattr(moderation_worker, "predict_violation", predict)
+    monkeypatch.setattr(moderation_service, "predict_violation", predict)
 
     async def no_sleep(_delay):
         return None
@@ -401,6 +404,7 @@ def test_worker_retries_temporary_error_then_completes(client, create_ad, monkey
             await connection.close()
 
     assert asyncio.run(process()) is True
+    assert (REGISTRY.get_sample_value("moderation_retries_total") or 0) - before == 2
     assert predict.call_count == 3
     task = db_fetchrow(
         "SELECT status, is_violation FROM moderation_results WHERE id = $1",
@@ -412,6 +416,7 @@ def test_worker_retries_temporary_error_then_completes(client, create_ad, monkey
 
 @pytest.mark.integration
 def test_worker_permanent_error_goes_to_dlq_without_retry(client, create_ad, monkeypatch) -> None:
+    before = REGISTRY.get_sample_value("moderation_dlq_total") or 0
     _, item_id = create_ad(is_verified=False, images_qty=1)
     task_id = client.post("/async_predict", json={"item_id": item_id}).json()["task_id"]
     event = load_task_event(item_id, task_id)
@@ -436,6 +441,7 @@ def test_worker_permanent_error_goes_to_dlq_without_retry(client, create_ad, mon
             await connection.close()
 
     asyncio.run(process())
+    assert (REGISTRY.get_sample_value("moderation_dlq_total") or 0) - before == 1
     handle_event.assert_awaited_once()
     producer.send_and_wait.assert_awaited_once()
     args, kwargs = producer.send_and_wait.await_args
@@ -458,7 +464,7 @@ def test_worker_exhausted_retries_go_to_dlq(client, create_ad, monkeypatch) -> N
     task_id = client.post("/async_predict", json={"item_id": item_id}).json()["task_id"]
     event = load_task_event(item_id, task_id)
     predict = Mock(side_effect=TimeoutError("model timeout"))
-    monkeypatch.setattr(moderation_worker, "predict_violation", predict)
+    monkeypatch.setattr(moderation_service, "predict_violation", predict)
     producer = SimpleNamespace(send_and_wait=AsyncMock())
     message = SimpleNamespace(
         value=json.dumps(event).encode(),
@@ -554,6 +560,7 @@ def test_simple_predict_writes_audit_record(client, create_ad, monkeypatch, tmp_
     assert record["item_id"] == item_id
     assert record["result"] is True
     assert record["endpoint"] == "/simple_predict"
+    assert "timestamp" in record
 
 
 @pytest.mark.integration
@@ -588,4 +595,3 @@ def test_close_item_deletes_results_and_invalidates_cache(client, create_ad) -> 
 def test_close_returns_404_for_missing_item(client) -> None:
     response = client.post("/close", params={"item_id": 2_000_000_000})
     assert response.status_code == 404
-    assert "timestamp" in record

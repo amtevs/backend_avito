@@ -8,12 +8,19 @@ from uuid import UUID
 import asyncpg
 from aiokafka import AIOKafkaProducer, ConsumerRecord
 from aiokafka.errors import KafkaError
+from prometheus_client import start_http_server
 import settings
 from clients.kafka import get_kafka_consumer, get_kafka_producer
 from clients.postgres import get_pg_connection
-from errors import PermanentModerationError, TemporaryModerationError
+from errors import ModelError, PermanentModerationError, TemporaryModerationError
+from observability.metrics import (
+    MODERATION_DLQ_TOTAL,
+    MODERATION_MESSAGES_TOTAL,
+    MODERATION_RETRIES_TOTAL,
+    MODERATION_TASK_E2E_SECONDS,
+)
 from repositories.items import ItemRepository
-from services.moderation import predict_violation, wait_for_model
+from services.moderation import assess_prediction
 
 MAX_ATTEMPTS = 3
 BACKOFF_BASE_S = 0.5
@@ -68,28 +75,31 @@ async def handle_event(
                 raise PermanentModerationError(
                     f"Объявление {event['item_id']} не найдено"
                 )
-            await wait_for_model()
-            is_violation = predict_violation(
+            is_violation = await assess_prediction(
                 is_verified_seller=item["is_verified_seller"],
                 images_qty=item["images_qty"],
             )
-            result = await connection.execute(
+            result = await connection.fetchrow(
                 """
                 UPDATE moderation_results
                 SET status = 'completed',
                     is_violation = $2,
                     error_message = NULL,
-                    processed_at = now()
+                    processed_at = clock_timestamp()
                 WHERE id = $1
+                RETURNING EXTRACT(EPOCH FROM (processed_at - created_at)) AS e2e_seconds
                 """,
                 event["task_id"],
                 is_violation,
             )
-            if result != "UPDATE 1":
+            if result is None:
                 raise PermanentModerationError(f"Задача {event['task_id']} не найдена")
-            return True
+        MODERATION_TASK_E2E_SECONDS.observe(float(result["e2e_seconds"]))
+        return True
     except (TemporaryModerationError, PermanentModerationError):
         raise
+    except ModelError as error:
+        raise TemporaryModerationError(str(error)) from error
     except (
         asyncpg.PostgresError,
         asyncpg.InterfaceError,
@@ -122,6 +132,7 @@ async def handle_with_retry(
             if attempt + 1 == MAX_ATTEMPTS:
                 error.attempts = MAX_ATTEMPTS
                 raise
+            MODERATION_RETRIES_TOTAL.inc()
             await asyncio.sleep(backoff_delay(attempt))
     return False
 
@@ -156,6 +167,7 @@ async def send_to_dlq(
         key=key,
         value=payload,
     )
+    MODERATION_DLQ_TOTAL.inc()
 
 
 def get_event_ids(raw: bytes) -> tuple[UUID | None, int | None]:
@@ -195,18 +207,22 @@ async def mark_failed(
                 """,
                 event_id,
             )
+        result = None
         if task_id is not None:
-            await connection.execute(
+            result = await connection.fetchval(
                 """
                 UPDATE moderation_results
                 SET status = 'failed',
                     error_message = $2,
-                    processed_at = now()
+                    processed_at = clock_timestamp()
                 WHERE id = $1
+                RETURNING EXTRACT(EPOCH FROM (processed_at - created_at))
                 """,
                 task_id,
                 str(error),
             )
+    if result is not None:
+        MODERATION_TASK_E2E_SECONDS.observe(float(result))
 
 
 async def process_message(
@@ -225,12 +241,14 @@ async def process_message(
     try:
         event = parse_event(msg.value)
         processed = await handle_with_retry(connection, event)
+        MODERATION_MESSAGES_TOTAL.labels("completed" if processed else "duplicate").inc()
         logger.info("Обработано: %s (новое=%s)", event["event_id"], processed)
     except (PermanentModerationError, TemporaryModerationError) as error:
         attempts = getattr(error, "attempts", 1)
         logger.error("Не удалось обработать сообщение: %s", error)
         await send_to_dlq(dlq_producer, msg, error, attempts)
         await mark_failed(connection, msg.value, error)
+        MODERATION_MESSAGES_TOTAL.labels("failed").inc()
 
 
 async def consume_messages(
@@ -278,6 +296,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    start_http_server(8001)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(name)s] %(message)s",

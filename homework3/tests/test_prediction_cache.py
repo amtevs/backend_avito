@@ -3,9 +3,8 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 import pytest
 from redis.asyncio import Redis
-from repositories.items import ItemRepository
-from repositories.moderation import ModerationRepository
 from repositories.prediction_cache import PredictionRedisStorage
+from repositories.predictions import PredictionRepository
 import settings
 
 
@@ -13,13 +12,15 @@ def test_item_repository_returns_cached_prediction_without_postgres():
     connection = AsyncMock()
     cache = AsyncMock(spec=PredictionRedisStorage)
     cache.select.return_value = False
-    repository = ItemRepository(connection, cache)
+    pool = AsyncMock()
+    pool.acquire.return_value = connection
+    repository = PredictionRepository(pool, cache)
 
     result = asyncio.run(repository.get_prediction(42))
 
     assert result is False
     cache.select.assert_awaited_once_with("prediction:item:42")
-    connection.fetchrow.assert_not_awaited()
+    pool.acquire.assert_not_awaited()
 
 
 def test_item_repository_caches_prediction_after_postgres_miss():
@@ -30,7 +31,9 @@ def test_item_repository_caches_prediction_after_postgres_miss():
     }
     cache = AsyncMock(spec=PredictionRedisStorage)
     cache.select.return_value = None
-    repository = ItemRepository(connection, cache)
+    pool = AsyncMock()
+    pool.acquire.return_value = connection
+    repository = PredictionRepository(pool, cache)
 
     result = asyncio.run(repository.get_prediction(42))
 
@@ -49,13 +52,14 @@ def test_moderation_repository_returns_cached_task_result_without_postgres():
         "error_message": None,
     }
     cache.select.return_value = expected
-    repository = ModerationRepository(connection, cache)
+    pool = AsyncMock()
+    repository = PredictionRepository(pool, cache)
 
-    result = asyncio.run(repository.get_result(42))
+    result = asyncio.run(repository.get_task_result(42))
 
     assert result == expected
     cache.select.assert_awaited_once_with("prediction:task:42")
-    connection.fetchrow.assert_not_awaited()
+    pool.acquire.assert_not_awaited()
 
 
 @pytest.mark.integration

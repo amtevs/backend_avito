@@ -1,7 +1,9 @@
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
-from repositories.items import ItemRepository
+from clients.postgres import acquire_pool_connection
+from errors import ModelError
 from repositories.moderation import ModerationRepository
+from repositories.predictions import PredictionRepository
 from services.audit import write_prediction_audit
 from services.moderation import assess_prediction
 
@@ -35,14 +37,14 @@ class ModerationResultResponse(BaseModel):
 
 
 @router.post("/predict", response_model=bool)
-async def predict(
-    data: PredictRequest,
-    background_tasks: BackgroundTasks,
-) -> bool:
-    result = await assess_prediction(
-        is_verified_seller=data.is_verified_seller,
-        images_qty=data.images_qty,
-    )
+async def predict(data: PredictRequest, background_tasks: BackgroundTasks) -> bool:
+    try:
+        result = await assess_prediction(
+            is_verified_seller=data.is_verified_seller,
+            images_qty=data.images_qty,
+        )
+    except (TimeoutError, ModelError) as error:
+        raise HTTPException(status_code=503, detail="Модель недоступна. Попробуйте /async_predict.") from error
     background_tasks.add_task(
         write_prediction_audit,
         data.item_id,
@@ -58,8 +60,10 @@ async def simple_predict(
     background_tasks: BackgroundTasks,
     item_id: int = Query(..., ge=1),
 ) -> bool:
-    async with request.app.state.db_pool.acquire() as connection:
-        result = await ItemRepository(connection).get_prediction(item_id)
+    try:
+        result = await PredictionRepository(request.app.state.db_pool).get_prediction(item_id)
+    except (TimeoutError, ModelError) as error:
+        raise HTTPException(status_code=503, detail="Модель недоступна. Попробуйте /async_predict.") from error
     if result is None:
         raise HTTPException(status_code=404, detail="Объявление не найдено")
     background_tasks.add_task(
@@ -72,10 +76,8 @@ async def simple_predict(
 
 
 @router.post("/async_predict", response_model=AsyncPredictResponse)
-async def async_predict(
-    data: AsyncPredictRequest, request: Request
-) -> AsyncPredictResponse:
-    async with request.app.state.db_pool.acquire() as connection:
+async def async_predict(data: AsyncPredictRequest, request: Request) -> AsyncPredictResponse:
+    async with acquire_pool_connection(request.app.state.db_pool) as connection:
         moderation_repository = ModerationRepository(connection)
         task = await moderation_repository.create_pending_task(data.item_id)
     if task is None:
@@ -84,11 +86,8 @@ async def async_predict(
 
 
 @router.get("/moderation_result/{task_id}", response_model=ModerationResultResponse)
-async def moderation_result(
-    request: Request, task_id: int = Path(..., ge=1)
-) -> ModerationResultResponse:
-    async with request.app.state.db_pool.acquire() as connection:
-        task = await ModerationRepository(connection).get_result(task_id)
+async def moderation_result(request: Request, task_id: int = Path(..., ge=1)) -> ModerationResultResponse:
+    task = await PredictionRepository(request.app.state.db_pool).get_task_result(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Задача не найдена")
     return ModerationResultResponse(
@@ -101,8 +100,7 @@ async def moderation_result(
 
 @router.post("/close")
 async def close_item(request: Request, item_id: int = Query(..., ge=1)) -> dict[str, int | bool]:
-    async with request.app.state.db_pool.acquire() as connection:
-        closed = await ItemRepository(connection).close(item_id)
+    closed = await PredictionRepository(request.app.state.db_pool).close_item(item_id)
     if not closed:
         raise HTTPException(status_code=404, detail="Объявление не найдено")
     return {"item_id": item_id, "is_closed": True}

@@ -2,6 +2,19 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import asyncpg
 import settings
+from errors import DatabaseBusyError
+
+
+@asynccontextmanager
+async def acquire_pool_connection(pool: asyncpg.Pool) -> AsyncIterator[asyncpg.Connection]:
+    try:
+        connection = await pool.acquire(timeout=settings.PG_POOL_ACQUIRE_TIMEOUT_S)
+    except (TimeoutError, OSError, asyncpg.PostgresError, asyncpg.InterfaceError) as error:
+        raise DatabaseBusyError("PostgreSQL недоступен или нет свободного соединения") from error
+    try:
+        yield connection
+    finally:
+        await pool.release(connection)
 
 
 @asynccontextmanager

@@ -3,8 +3,10 @@ import logging
 import asyncpg
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
+from prometheus_client import start_http_server
 from clients.kafka import get_kafka_producer
 from clients.postgres import get_pg_connection
+from observability.metrics import OUTBOX_OLDEST_UNPUBLISHED_AGE_SECONDS, OUTBOX_UNPUBLISHED
 from repositories.outbox import OutboxPostgresStorage
 
 BATCH_SIZE = 100
@@ -13,6 +15,13 @@ RECONNECT_INTERVAL_S = 5.0
 
 logger = logging.getLogger("outbox_relay")
 outbox = OutboxPostgresStorage()
+
+
+async def update_outbox_metrics() -> None:
+    async with get_pg_connection() as connection:
+        count, age = await outbox.get_unpublished_stats(connection)
+    OUTBOX_UNPUBLISHED.set(count)
+    OUTBOX_OLDEST_UNPUBLISHED_AGE_SECONDS.set(age)
 
 
 async def publish_batch(
@@ -38,10 +47,12 @@ async def publish_batch(
 async def main() -> None:
     while True:
         try:
+            await update_outbox_metrics()
             async with get_kafka_producer() as producer:
                 logger.info("Relay запущен")
                 while True:
                     published = await publish_batch(producer)
+                    await update_outbox_metrics()
                     if published == 0:
                         await asyncio.sleep(POLL_INTERVAL_S)
         except asyncio.CancelledError:
@@ -61,6 +72,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    start_http_server(8002)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(name)s] %(message)s",
