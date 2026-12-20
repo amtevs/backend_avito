@@ -40,7 +40,9 @@ def test_middleware_counts_route_templates_and_errors(monkeypatch):
     assert client.get("/moderation_result/2").status_code == 200
     assert client.get("/unknown").status_code == 404
     result.side_effect = RuntimeError("handler failed")
-    assert client.get("/moderation_result/3").status_code == 500
+    response = client.get("/moderation_result/3", headers={"X-Request-ID": "failed-request"})
+    assert response.status_code == 500
+    assert response.headers["X-Request-ID"] == "failed-request"
 
     after = [sample("http_requests_total", labels) for labels in (route, unmatched, failed)]
     assert [a - b for a, b in zip(after, before)] == [2, 1, 1]

@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import asyncpg
+from observability.tracing import trace_id
 
 
 @dataclass(frozen=True)
@@ -30,8 +31,8 @@ class OutboxPostgresStorage:
     ) -> UUID:
         event_id = event_id or uuid4()
         query = """
-            INSERT INTO outbox (event_id, topic, key, payload)
-            VALUES ($1::UUID, $2::TEXT, $3::TEXT, $4::JSONB)
+            INSERT INTO outbox (event_id, topic, key, payload, trace_id)
+            VALUES ($1::UUID, $2::TEXT, $3::TEXT, $4::JSONB, $5::TEXT)
         """
         body = {"event_id": str(event_id), **payload}
         await connection.execute(
@@ -40,6 +41,7 @@ class OutboxPostgresStorage:
             topic,
             key,
             json.dumps(body, ensure_ascii=False, default=str),
+            trace_id.get(),
         )
         return event_id
 
@@ -49,7 +51,7 @@ class OutboxPostgresStorage:
         limit: int,
     ) -> Sequence[Mapping[str, Any]]:
         query = """
-            SELECT event_id, topic, key, payload
+            SELECT event_id, topic, key, payload, trace_id
             FROM outbox
             WHERE published_at IS NULL
             ORDER BY created_at, event_id

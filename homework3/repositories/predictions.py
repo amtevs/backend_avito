@@ -5,7 +5,7 @@ from clients.postgres import acquire_pool_connection
 from repositories.items import ItemRepository
 from repositories.moderation import ModerationRepository
 from repositories.prediction_cache import PredictionRedisStorage
-from services.moderation import assess_prediction
+from services.moderation import assess_sync_prediction
 
 
 class PredictionRepository:
@@ -27,7 +27,7 @@ class PredictionRepository:
         if item is None:
             return None
 
-        result = await assess_prediction(item["is_verified_seller"], item["images_qty"])
+        result = await assess_sync_prediction(item["is_verified_seller"], item["images_qty"])
         try:
             await self._cache.insert(key, result)
         except RedisError:

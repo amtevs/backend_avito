@@ -350,6 +350,7 @@ def test_outbox_relay_publishes_pending_and_skips_published(monkeypatch) -> None
         "moderation.requests",
         key="42",
         value=rows[0]["payload"],
+        headers=[("trace_id", str(pending_event_id).encode())],
     )
     assert connection.marked == [pending_event_id]
 

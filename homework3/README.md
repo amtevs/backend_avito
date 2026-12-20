@@ -120,3 +120,77 @@ docker compose run --rm k6 run -e RATE=60 -e DURATION=90s /scripts/k6.js
 После проверки остановите временный Prometheus через `Ctrl+C` и верните обычные настройки API.
 
 ![Алерт SimplePredictErrorBudgetBurn в состоянии firing](load/alert.png)
+
+
+## Бонус 1. Ограничение модели
+
+По умолчанию одновременно выполняется до 20 синхронных вызовов модели.
+`MODEL_QUEUE_TIMEOUT_S=0.05` ограничивает ожидание места. При отказе API
+возвращает 503 и `Retry-After: 1`. Значение `MODEL_MAX_CONCURRENCY=0`
+отключает ограничение для сравнения.
+
+Прогон на одном процессе API с задержкой модели 0,05–0,3 с. Запросы к
+`/predict` создают нагрузку на модель без кэша. Предложенный поток 1600 RPS
+выше проверенных 1500 RPS из пункта 7. Нагрузка длилась 15 секунд, затем
+k6 отправлял 5 запросов в секунду ещё 15 секунд.
+
+| Режим | p99 успешных при нагрузке | Ошибки при нагрузке | Пропущено запусков k6 | Восстановление |
+|---|---:|---:|---:|---:|
+| Без ограничения | 1820 мс | 3,76% | 2942 | 1,04 с |
+| Лимит 20 | 394 мс | 92,83% | 277 | 1,28 с |
+
+Восстановление измерено от конца предложенного потока до завершения первых
+пяти подряд ответов 200 с задержкой до 500 мс. С лимитом ошибки во время
+нагрузки в основном вызваны быстрыми отказами 503. В период восстановления
+ошибки составили 1,33% с лимитом и 0% без него.
+
+Для повторения запустите API с нужным значением лимита и повторите тест после
+перезапуска API с `MODEL_MAX_CONCURRENCY=0`.
+
+```sh
+MODEL_DELAY_MIN_S=0.05 MODEL_DELAY_MAX_S=0.3 MODEL_MAX_CONCURRENCY=20 \
+  python -m uvicorn main:app --host 0.0.0.0 --no-access-log
+```
+
+```sh
+docker compose run --rm k6 run --quiet -e RATE=1600 -e DURATION=15s /scripts/bulkhead.js
+```
+
+## Бонус 2. Сквозной trace_id
+
+API возвращает `X-Request-ID`, сохраняет его в outbox, relay передаёт его
+в заголовке Kafka `trace_id`, а воркер использует при записи логов.
+
+Для записи JSON-логов в файлы запустите процессы в отдельных терминалах
+из `homework3` с активным окружением.
+
+```sh
+mkdir -p logs
+python -m uvicorn main:app --host 0.0.0.0 --no-access-log > logs/api.log 2>&1
+```
+
+```sh
+python -m jobs.outbox_relay > logs/relay.log 2>&1
+```
+
+```sh
+python -m jobs.moderation_worker > logs/worker.log 2>&1
+```
+
+Пример запроса к существующему объявлению. Если ID 41 отсутствует, подготовьте
+объявления командой `python -m scripts.seed` и возьмите ID из `load/item_ids.json`.
+
+```sh
+curl -i -H 'X-Request-ID: hw6-bonus-1797774932' -H 'Content-Type: application/json' \
+  -d '{"item_id":41}' http://localhost:8000/async_predict
+grep -F 'hw6-bonus-1797774932' logs/{api,relay,worker}.log
+```
+
+В проверенном запуске API вернул `{"task_id":62,"status":"pending"}` и
+заголовок `X-Request-ID: hw6-bonus-1797774932`. Строки трёх процессов
+
+```json
+{"timestamp": "2026-12-20T13:55:32.062418+00:00", "level": "INFO", "logger": "observability.tracing", "trace_id": "hw6-bonus-1797774932", "message": "HTTP POST /async_predict"}
+{"timestamp": "2026-12-20T13:55:32.514548+00:00", "level": "INFO", "logger": "outbox_relay", "trace_id": "hw6-bonus-1797774932", "message": "Событие e795e61a-c576-45bf-91e4-5026b60afbc4 отправлено"}
+{"timestamp": "2026-12-20T13:55:36.853006+00:00", "level": "INFO", "logger": "moderation_worker", "trace_id": "hw6-bonus-1797774932", "message": "Обработано: e795e61a-c576-45bf-91e4-5026b60afbc4 (новое=True)"}
+```

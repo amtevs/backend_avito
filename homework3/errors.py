@@ -12,3 +12,7 @@ class TemporaryModerationError(Exception):
 
 class PermanentModerationError(Exception):
     pass
+
+
+class ModelBusyError(Exception):
+    pass
