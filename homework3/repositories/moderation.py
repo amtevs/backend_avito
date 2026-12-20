@@ -1,24 +1,11 @@
 from uuid import uuid4
-from typing import Any
 import asyncpg
-from redis.exceptions import RedisError
 from repositories.outbox import OutboxPostgresStorage
-from repositories.prediction_cache import PredictionRedisStorage
 
 
 class ModerationRepository:
-    def __init__(
-        self,
-        connection: asyncpg.Connection,
-        cache: PredictionRedisStorage | None = None,
-    ) -> None:
+    def __init__(self, connection: asyncpg.Connection) -> None:
         self._connection = connection
-        self._cache = cache
-
-    def _get_cache(self) -> PredictionRedisStorage:
-        if self._cache is None:
-            self._cache = PredictionRedisStorage()
-        return self._cache
 
     async def create_pending_task(self, item_id: int) -> asyncpg.Record | None:
         async with self._connection.transaction():
@@ -50,16 +37,7 @@ class ModerationRepository:
             )
         return task
 
-    async def get_result(self, task_id: int) -> dict[str, Any] | None:
-        cache = self._get_cache()
-        key = cache.task_key(task_id)
-        try:
-            cached_result = await cache.select(key)
-            if cached_result is not None:
-                return cached_result
-        except RedisError:
-            pass
-
+    async def get_result(self, task_id: int) -> dict | None:
         row = await self._connection.fetchrow(
             """
             SELECT
@@ -74,10 +52,4 @@ class ModerationRepository:
         )
         if row is None:
             return None
-        result = dict(row)
-        if result["status"] != "pending":
-            try:
-                await cache.insert(key, result)
-            except RedisError:
-                pass
-        return result
+        return dict(row)

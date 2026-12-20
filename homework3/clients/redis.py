@@ -1,6 +1,8 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 import settings
 
 
@@ -16,8 +18,9 @@ async def redis_lifespan() -> AsyncIterator[None]:
         port=settings.REDIS_PORT,
         decode_responses=True,
         max_connections=5,
-        socket_connect_timeout=1,
-        socket_timeout=1,
+        socket_connect_timeout=0.15,
+        socket_timeout=0.15,
+        retry=Retry(NoBackoff(), retries=0),
     ) as client:
         _redis_client = client
         try:

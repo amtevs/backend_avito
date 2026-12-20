@@ -9,6 +9,17 @@ import asyncpg
 
 @dataclass(frozen=True)
 class OutboxPostgresStorage:
+    async def get_unpublished_stats(self, connection: asyncpg.Connection) -> tuple[int, float]:
+        row = await connection.fetchrow(
+            """
+            SELECT COUNT(*) AS count,
+                   COALESCE(EXTRACT(EPOCH FROM (now() - MIN(created_at))), 0) AS age
+            FROM outbox
+            WHERE published_at IS NULL
+            """
+        )
+        return row["count"], float(row["age"])
+
     async def insert(
         self,
         connection: asyncpg.Connection,

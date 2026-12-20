@@ -1,3 +1,11 @@
+class ModelError(Exception):
+    pass
+
+
+class DatabaseBusyError(Exception):
+    pass
+
+
 class TemporaryModerationError(Exception):
     pass
 
